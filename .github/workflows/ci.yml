@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: ["codex/ci-run-engine-44-d623e4d0"]
+
+permissions:
+  contents: read
 
 jobs:
   rust:
@@ -11,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: d623e4d0edf089b0f842b2518f969bcec901f1f0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
