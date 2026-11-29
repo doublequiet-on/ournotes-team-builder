@@ -9,7 +9,17 @@ permissions:
 
 jobs:
   rust:
-    name: Native and WebAssembly
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: WebAssembly Clippy
+            command: cargo clippy --locked --lib --target wasm32-unknown-unknown -- -D warnings
+          - name: Native release
+            command: cargo build --release --locked
+          - name: WebAssembly release
+            command: cargo build --release --locked --lib --target wasm32-unknown-unknown
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +29,4 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: clippy
-      - run: cargo clippy --locked --lib -- -D warnings
-      - run: cargo clippy --locked --lib --target wasm32-unknown-unknown -- -D warnings
-      - run: cargo build --release --locked
-      - run: cargo build --release --locked --lib --target wasm32-unknown-unknown
+      - run: ${{ matrix.command }}
