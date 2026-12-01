@@ -2,7 +2,6 @@ use crate::{
     chart::battle_room_total,
     event::{Route, RouteKind},
     master::{Master, Song},
-    power::{member_event_percent, snap_event_percent, Member, Snap},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,16 +21,7 @@ pub(super) struct Payouts {
 }
 
 impl Payouts {
-    pub(super) fn new(route: &Route, members: &[Member], snaps: &[Option<Snap>]) -> Self {
-        let bonus = [0, 1].map(|kind| {
-            members
-                .iter()
-                .map(|m| f64::from(member_event_percent(&route.effects, m, kind)))
-                .chain(snaps.iter().flatten().map(|s| {
-                    f64::from(snap_event_percent(&route.effects, s, kind))
-                }))
-                .sum::<f64>()
-        });
+    pub(super) fn new(route: &Route, bonus: [f64; 2]) -> Self {
         Self {
             bonus,
             by_rank: (2..=7)

@@ -1,9 +1,9 @@
-use super::{inventory, search, Candidate, Inventory, Master, Team, Value};
+use super::{inventory, search, Inventory, Master, PreparedMembers, SearchCandidate, Team, Value};
 
 pub(crate) enum Visit {
     Advanced,
-    Candidate(Candidate),
-    Seed(Candidate),
+    Candidate(SearchCandidate),
+    Seed(SearchCandidate),
     Finished,
 }
 
@@ -12,6 +12,7 @@ pub(crate) enum Visit {
 pub(crate) struct Cursor {
     inventory: Inventory,
     team: Team,
+    prepared_members: Option<PreparedMembers>,
     next: [usize; 10],
     depth: usize,
     seeds: Vec<Team>,
@@ -26,6 +27,7 @@ impl Cursor {
                 members: Vec::with_capacity(5),
                 snaps: Vec::with_capacity(5),
             },
+            prepared_members: None,
             next: [0; 10],
             depth: 0,
             seeds: Vec::new(),
@@ -54,6 +56,7 @@ impl Cursor {
         self.depth -= 1;
         if self.depth < 5 {
             self.team.members.pop();
+            self.prepared_members = None;
         } else {
             self.team.snaps.pop();
         }
@@ -133,7 +136,11 @@ impl Cursor {
             .any(|s| s.members == self.team.members && s.snaps == self.team.snaps);
         let result =
             if !seeded && search::valid_seed(members, &inv.cards.snaps, &inv.limits, &self.team) {
-                inv.prepare(master, &self.team).map(Visit::Candidate)
+                let prepared = self
+                    .prepared_members
+                    .get_or_insert_with(|| inv.prepare_members(master, &self.team.members));
+                inv.prepare_assignment(master, &self.team, prepared)
+                    .map(Visit::Candidate)
             } else {
                 Ok(Visit::Advanced)
             };

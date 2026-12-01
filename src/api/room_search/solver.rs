@@ -1,6 +1,6 @@
 //! Incremental Cartesian search with the same joint sample set for every room.
 mod samples;
-use super::{reward::EventRoom, Candidate};
+use super::{reward::EventRoom, Formation, SearchCandidate};
 use crate::{
     gekiso::{room, Chart},
     master::Master,
@@ -47,11 +47,11 @@ pub(crate) struct Search {
     ss: Option<i64>,
     grades: Option<Vec<(usize, i64)>>,
     gate: Option<GradeGate>,
-    excluded_formation: Option<Vec<Value>>,
+    excluded_formation: Option<Vec<Formation>>,
     reward_maxima: Vec<i128>,
     // The probe or Cartesian cursor stays in place until every sample is included.
     partial: Option<SampleScores>,
-    candidates: Vec<Vec<Candidate>>,
+    candidates: Vec<Vec<SearchCandidate>>,
     best: Option<Winner>,
     phase: Phase,
     pending_probe: Option<Vec<usize>>,
@@ -82,7 +82,7 @@ impl Search {
         ss: Option<i64>,
         grades: Option<Vec<(usize, i64)>>,
         gate: Option<GradeGate>,
-        excluded_formation: Option<Vec<Value>>,
+        excluded_formation: Option<Vec<Formation>>,
     ) -> Result<Self, String> {
         let n = samples.first().ok_or("empty room sample set")?.len();
         if !(2..=5).contains(&n) || samples.iter().any(|sample| sample.len() != n) {
@@ -122,7 +122,7 @@ impl Search {
         })
     }
 
-    pub(crate) fn push_candidate(&mut self, seat: usize, candidate: Candidate) {
+    pub(crate) fn push_candidate(&mut self, seat: usize, candidate: SearchCandidate) {
         debug_assert!(matches!(self.phase, Phase::Inventory));
         if let Some(axis) = self.objective.reward_axis() {
             self.reward_maxima[seat] = self.reward_maxima[seat].max(
@@ -152,7 +152,7 @@ impl Search {
         self.pending_probe.is_some() || (!self.unplayed_seeds.is_empty() && self.probe_anchor().is_some())
     }
 
-    pub(crate) fn push_seed(&mut self, seat: usize, candidate: Candidate) {
+    pub(crate) fn push_seed(&mut self, seat: usize, candidate: SearchCandidate) {
         let index = self.candidates[seat].len();
         self.push_candidate(seat, candidate);
         self.unplayed_seeds.push((seat, index));
@@ -207,7 +207,7 @@ impl Search {
         let seats: Vec<_> = draws
             .iter()
             .enumerate()
-            .map(|(s, draw)| self.candidates[s][indices[s]].seat(draw.order, draw.seed))
+            .map(|(s, draw)| self.candidates[s][indices[s]].seat(master, draw.order, draw.seed))
             .collect();
         let replay = room::replay_mixed(master, &charts, &seats)?;
         let hit = self.ss.is_some_and(|line| replay.total >= line);
@@ -232,7 +232,7 @@ impl Search {
             return Ok(true);
         }
         if self.excluded_formation.as_ref().is_some_and(|teams| {
-            indices.iter().enumerate().all(|(s, &i)| self.candidates[s][i].team == teams[s])
+            indices.iter().enumerate().all(|(s, &i)| self.candidates[s][i].formation == teams[s])
         }) {
             return Ok(true);
         }
@@ -259,7 +259,7 @@ impl Search {
         let score = room::score_for_ranks(
             master,
             &self.charts[draw.chart],
-            candidate.seat(draw.order, draw.seed),
+            candidate.seat(master, draw.order, draw.seed),
             ranks,
         )?;
         self.bound_replays += 1u8;
@@ -454,7 +454,7 @@ impl Search {
                 .enumerate()
                 .map(|(s, &i)| {
                     let c = &self.candidates[s][i];
-                    let mut team = json!({"team":c.team, "power":c.power, "score":best.scores.first.scores[s]});
+                    let mut team = json!({"team":c.formation.keys(&c.cards), "power":c.power, "score":best.scores.first.scores[s]});
                     if let Some(rewards) = &c.rewards {
                         team["reward"] = rewards.summary(&best.scores.rewards[s], best.scores.count);
                     }
