@@ -81,6 +81,7 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
             "seeds",
             "sampling",
             "objective",
+            "targetPlayerIndex",
             "includeSamples",
         ] {
             if let Some(value) = input.get_mut(field) {

@@ -169,7 +169,7 @@ impl Engine {
                         | "charts"
                         | "sampling"
                         | "includeSamples"
-                        | "objective" | "event"
+                        | "objective" | "targetPlayerIndex" | "event"
                 )
             })
         }) {
@@ -206,11 +206,25 @@ impl Engine {
             .unwrap_or("meanScore");
         let objective = match objective_name {
             "meanScore" => Objective::MeanScore,
+            "seatMeanScore" => {
+                let target = input["targetPlayerIndex"]
+                    .as_u64()
+                    .filter(|&i| i < players.len() as u64)
+                    .ok_or(
+                        "seatMeanScore requires targetPlayerIndex to be a zero-based index into players",
+                    )?;
+                Objective::SeatMeanScore(target as usize)
+            }
             "ssRate" => Objective::SsRate,
             "eventPoints" => Objective::EventPoints,
             "eventBadges" => Objective::EventBadges,
             _ => return Err("unsupported room objective".into()),
         };
+        if input.get("targetPlayerIndex").is_some()
+            && !matches!(objective, Objective::SeatMeanScore(_))
+        {
+            return Err("targetPlayerIndex requires the seatMeanScore objective".into());
+        }
         let event: Option<super::room_search::EventRoom> = input.get("event")
             .map(|value| serde_json::from_value(value.clone()))
             .transpose().map_err(|e| format!("room event: {e}"))?;
@@ -328,7 +342,7 @@ impl Engine {
                 json!({"difficulty":difficulty,"accuracy":accuracy,"orderIndex":draw.order,"seed":draw.seed})
             }).collect::<Vec<_>>()
         }).collect::<Vec<_>>());
-        let metadata = json!({
+        let mut metadata = json!({
             "songId":key.song_id,
             "difficulty":(loaded.len()==1).then_some(conditions[0].difficulty),
             "accuracy":chart_keys.iter().all(|k| k.1==chart_keys[0].1).then_some(chart_keys[0].1),
@@ -339,6 +353,9 @@ impl Engine {
             "seeds":samples[0].iter().map(|d| d.seed).collect::<Vec<_>>(),
             "sampling":sampling, "objective":objective_name,
         });
+        if let Objective::SeatMeanScore(target) = objective {
+            metadata["targetPlayerIndex"] = json!(target);
+        }
         let grades = event.map(|_| super::room_search::EventRoom::grade_lines(
             &self.master, &cached.song, players.len()
         )).transpose()?;

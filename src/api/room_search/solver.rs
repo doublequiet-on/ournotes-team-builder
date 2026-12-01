@@ -268,16 +268,27 @@ impl Search {
 
     fn prunable_prefix(&self, bounds: &Bounds, best: &Winner) -> Option<usize> {
         let mut upper: i64 = bounds.seat_max.iter().map(|&v| i64::from(v)).sum();
-        let loses = |v| {
-            v < best.scores.first.total
-                || (v == best.scores.first.total && self.cursor >= best.indices)
+        let loses = |prefix_len, room_upper| {
+            if let Objective::SeatMeanScore(seat) = self.objective {
+                let seat_upper = if seat < prefix_len {
+                    bounds.scores[seat][self.cursor[seat]]
+                } else {
+                    bounds.seat_max[seat]
+                };
+                let best_score = best.scores.first.scores[seat];
+                if seat_upper != best_score {
+                    return seat_upper < best_score;
+                }
+            }
+            room_upper < best.scores.first.total
+                || (room_upper == best.scores.first.total && self.cursor >= best.indices)
         };
-        if loses(upper) {
+        if loses(0, upper) {
             return Some(0);
         }
         for (s, &i) in self.cursor.iter().enumerate() {
             upper += i64::from(bounds.scores[s][i]) - i64::from(bounds.seat_max[s]);
-            if loses(upper) {
+            if loses(s + 1, upper) {
                 return Some(s + 1);
             }
         }
@@ -382,19 +393,21 @@ impl Search {
                 .objective_value(self.objective)
         } else {
             // An open inventory or a partially bounded seat can still produce any native i32 score.
-            let score_ceiling: i64 = (0..self.candidates.len())
-                .map(|s| {
-                    let cap = self
-                        .bounds
-                        .as_ref()
-                        .filter(|b| s < b.seat)
-                        .map_or(i32::MAX, |b| b.seat_max[s]);
-                    i64::from(cap)
-                })
-                .sum();
+            let seat_ceiling = |s: usize| {
+                self.bounds
+                    .as_ref()
+                    .filter(|b| s < b.seat)
+                    .map_or(i32::MAX, |b| b.seat_max[s])
+            };
+            let room_ceiling = || {
+                (0..self.candidates.len())
+                    .map(|s| i64::from(seat_ceiling(s)))
+                    .sum::<i64>()
+            };
             match self.objective {
-                Objective::MeanScore => json!(score_ceiling),
-                Objective::SsRate => json!(u8::from(score_ceiling >= self.ss.unwrap())),
+                Objective::MeanScore => json!(room_ceiling()),
+                Objective::SeatMeanScore(seat) => json!(seat_ceiling(seat)),
+                Objective::SsRate => json!(u8::from(room_ceiling() >= self.ss.unwrap())),
                 Objective::EventPoints | Objective::EventBadges if !matches!(self.phase, Phase::Inventory) => {
                     json!(self.reward_maxima.iter().sum::<i128>() as f64 / 10_000.0)
                 }
@@ -417,7 +430,7 @@ impl Search {
         });
         let current = self.partial.as_ref().map_or(0, |scores| scores.count);
         let room_replays = &self.evaluated * self.samples.len() + current;
-        json!({
+        let mut result = json!({
             "phase":phase, "complete":self.complete(), "upperBound":upper,
             "candidateCounts":self.candidates.iter().map(Vec::len).collect::<Vec<_>>(),
             "totalCombinations":self.total.as_ref().map(count), "evaluated":count(&self.evaluated),
@@ -426,6 +439,12 @@ impl Search {
             "statistics":self.best.as_ref().map(|best| best.scores.statistics(self.ss)),
             "sampleProgress":{"sampleCount":self.samples.len(), "completedForCurrentCombination":current,
                 "roomReplays":count(&room_replays)}
-        })
+        });
+        if let Objective::SeatMeanScore(_) = self.objective {
+            result["lowerBound"] = self.best.as_ref().map_or(Value::Null, |best| {
+                best.scores.objective_value(self.objective)
+            });
+        }
+        result
     }
 }

@@ -13,6 +13,7 @@ pub(crate) struct Draw {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Objective {
     MeanScore,
+    SeatMeanScore(usize),
     SsRate,
     EventPoints,
     EventBadges,
@@ -79,6 +80,8 @@ impl SampleScores {
         debug_assert_eq!(self.count, other.count);
         match objective {
             Objective::MeanScore => (self.sum, self.hits).cmp(&(other.sum, other.hits)),
+            Objective::SeatMeanScore(seat) => (self.seat_sums[seat], self.sum, self.hits)
+                .cmp(&(other.seat_sums[seat], other.sum, other.hits)),
             Objective::SsRate => (self.hits, self.sum).cmp(&(other.hits, other.sum)),
             Objective::EventPoints | Objective::EventBadges => {
                 let axis = objective.reward_axis().unwrap();
@@ -97,6 +100,8 @@ impl SampleScores {
             // Preserve the existing single-replay score field's integer type.
             Objective::MeanScore if self.count == 1 => json!(self.sum),
             Objective::MeanScore => json!(self.mean(self.sum)),
+            Objective::SeatMeanScore(seat) if self.count == 1 => json!(self.seat_sums[seat]),
+            Objective::SeatMeanScore(seat) => json!(self.mean(self.seat_sums[seat])),
             Objective::SsRate => json!(self.hits as f64 / self.count as f64),
             Objective::EventPoints | Objective::EventBadges => {
                 json!(self.reward_sum(objective.reward_axis().unwrap()) as f64
