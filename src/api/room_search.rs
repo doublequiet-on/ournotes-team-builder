@@ -32,7 +32,7 @@ impl Candidate {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Formation {
     members: [usize; 5],
     snaps: [i32; 5],
@@ -69,11 +69,17 @@ pub(crate) struct SearchCandidate {
     cards: Arc<BoxCards>,
     formation: Formation,
     power: i32,
+    power_seed_order: Option<u8>,
     rewards: Option<reward::Payouts>,
     deck: OnceLock<Vec<Performer>>,
 }
 
 impl SearchCandidate {
+    fn tie_order(&self) -> (u8, &Formation) {
+        // The original inventory emits power seeds first, then members and snap slots in DFS order.
+        (self.power_seed_order.unwrap_or(u8::MAX), &self.formation)
+    }
+
     fn performers(&self, master: &Master) -> Vec<Performer> {
         self.formation
             .members
@@ -186,6 +192,7 @@ impl Inventory {
             rewards,
             cards: Arc::clone(&self.cards),
             formation: Formation::from_team(team),
+            power_seed_order: None,
             deck: OnceLock::new(),
             power: i32::try_from(power).map_err(|_| "room-team-power-overflow")?,
         })

@@ -15,8 +15,14 @@ pub(crate) struct Cursor {
     prepared_members: Option<PreparedMembers>,
     next: [usize; 10],
     depth: usize,
-    seeds: Vec<Team>,
+    seeds: Vec<Seed>,
     emitted_seeds: usize,
+    reward_seed: Option<usize>,
+}
+
+struct Seed {
+    team: Team,
+    power_order: Option<u8>,
 }
 
 impl Cursor {
@@ -32,6 +38,7 @@ impl Cursor {
             depth: 0,
             seeds: Vec::new(),
             emitted_seeds: 0,
+            reward_seed: None,
         })
     }
 
@@ -42,11 +49,15 @@ impl Cursor {
 
     /// Try well-equipped alternatives early when the very first lineup alone has a wide
     /// snapshot search. The ordinary cursor still visits all legal formations.
-    pub(crate) fn seed_large_box(mut self, master: &Master) -> Self {
+    pub(crate) fn seed_large_box(mut self, master: &Master, reward_kind: Option<i32>) -> Self {
         if self.inventory.unbound_snaps.len() > 5 && self.inventory.cards.members.len() > 5 {
-            self.seeds = self.inventory.power_seeds(master);
+            (self.seeds, self.reward_seed) = self.inventory.seeds(master, reward_kind);
         }
         self
+    }
+
+    pub(crate) fn reward_seed_index(&self) -> Option<usize> {
+        self.reward_seed
     }
 
     fn backtrack(&mut self) -> Visit {
@@ -65,7 +76,8 @@ impl Cursor {
 
     pub(crate) fn advance(&mut self, master: &Master) -> Result<Visit, String> {
         if let Some(seed) = self.seeds.get(self.emitted_seeds) {
-            let candidate = self.inventory.prepare(master, seed)?;
+            let mut candidate = self.inventory.prepare(master, &seed.team)?;
+            candidate.power_seed_order = seed.power_order;
             self.emitted_seeds += 1;
             return Ok(Visit::Seed(candidate));
         }
@@ -133,7 +145,7 @@ impl Cursor {
         let seeded = self
             .seeds
             .iter()
-            .any(|s| s.members == self.team.members && s.snaps == self.team.snaps);
+            .any(|s| s.team.members == self.team.members && s.team.snaps == self.team.snaps);
         let result =
             if !seeded && search::valid_seed(members, &inv.cards.snaps, &inv.limits, &self.team) {
                 let prepared = self
@@ -150,8 +162,8 @@ impl Cursor {
 }
 
 impl Inventory {
-    fn power_seeds(&self, master: &Master) -> Vec<Team> {
-        use crate::power::{slot_base, snap_points};
+    fn seeds(&self, master: &Master, reward_kind: Option<i32>) -> (Vec<Seed>, Option<usize>) {
+        use crate::power::{member_event_percent, slot_base, snap_event_percent, snap_points};
         use std::cmp::Reverse;
 
         let cards = &self.cards;
@@ -169,18 +181,17 @@ impl Inventory {
         required.extend(limits.bindings.keys().copied());
         required.sort_unstable();
         required.dedup();
-        let mut seeds: Vec<Team> = Vec::new();
-        for offset in 0..by_power.len().min(5) {
-            let leader = limits.leader.map_or(by_power[offset], |i| i as usize);
+        let form = |order: &[usize], offset: usize, snap_bonus: &[i32]| {
+            let leader = limits.leader.map_or(*order.get(offset)?, |i| i as usize);
             if leader >= cards.members.len() {
-                break;
+                return None;
             }
             let mut members = vec![leader];
             // Required cards get the first available slots. The offset explores other members
             // and leaders before a single five-card lineup exhausts its snapshot assignments.
             for &i in required
                 .iter()
-                .chain(by_power.iter().cycle().skip(offset).take(by_power.len()))
+                .chain(order.iter().cycle().skip(offset).take(order.len()))
             {
                 if members.len() == 5 {
                     break;
@@ -192,7 +203,7 @@ impl Inventory {
                 }
             }
             if members.len() != 5 {
-                continue;
+                return None;
             }
             members[1..].sort_unstable();
             let mut snaps: Vec<_> = members
@@ -211,6 +222,7 @@ impl Inventory {
                 if let Some(snap) = available.max_by_key(|&s| {
                     (
                         limits.required_snaps.contains(&(s as usize)),
+                        snap_bonus.get(s as usize).copied().unwrap_or(0),
                         snap_points(
                             master,
                             &bases[member],
@@ -225,14 +237,45 @@ impl Inventory {
                 }
             }
             let team = Team { members, snaps };
-            if search::valid_seed(&cards.members, &cards.snaps, limits, &team)
-                && !seeds
-                    .iter()
-                    .any(|s| s.members == team.members && s.snaps == team.snaps)
-            {
-                seeds.push(team);
+            search::valid_seed(&cards.members, &cards.snaps, limits, &team).then_some(team)
+        };
+        let same = |a: &Team, b: &Team| a.members == b.members && a.snaps == b.snaps;
+        let mut seeds: Vec<Seed> = Vec::new();
+        for offset in 0..by_power.len().min(5) {
+            if let Some(team) = form(&by_power, offset, &[]) {
+                if !seeds.iter().any(|s| same(&s.team, &team)) {
+                    seeds.push(Seed {
+                        team,
+                        power_order: Some(seeds.len() as u8),
+                    });
+                }
             }
         }
-        seeds
+        let mut reward_seed = None;
+        if let (Some(route), Some(kind)) = (&self.reward_route, reward_kind) {
+            // A proposal only: the gate and incumbent still use the full room replay.
+            by_power.sort_by_cached_key(|&i| {
+                let bonus = member_event_percent(&route.effects, &cards.members[i], kind);
+                Reverse(i128::from(bases[i].fixed_points) * (10_000 + i128::from(bonus)))
+            });
+            let snap_bonus: Vec<_> = cards
+                .snaps
+                .iter()
+                .map(|s| snap_event_percent(&route.effects, s, kind))
+                .collect();
+            if let Some(team) = form(&by_power, 0, &snap_bonus) {
+                let existing = seeds.iter().position(|s| same(&s.team, &team));
+                if existing != Some(0) {
+                    let seed = existing.map_or_else(
+                        || Seed { team, power_order: None },
+                        |index| seeds.remove(index),
+                    );
+                    let index = seeds.len().min(1);
+                    seeds.insert(index, seed);
+                    reward_seed = Some(index);
+                }
+            }
+        }
+        (seeds, reward_seed)
     }
 }

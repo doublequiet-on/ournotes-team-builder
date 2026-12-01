@@ -135,6 +135,10 @@ The alternate search uses the same draws, reward recipient, grade requirement an
 
 The calling room service must bind the request to its saved primary, retain both outcomes, and reuse the one alternate on repeat requests for that run. The engine performs this additional search only when requested.
 
+Activity reward searches can opt into `searchStrategy: "rewardProbesV1"` on `roomSearchStart` to try reward-oriented formations early. Every recommendation uses the same room draws and grade requirement. Start and step responses echo this strategy. Omitting the field or passing `"legacy"` preserves the original work sequence and response format.
+
+Freeze the strategy with the run. Resume with the same strategy and cumulative work count, including after a refresh. Replay older runs that lack the field with the default order. Use the frozen strategy for an alternate and omit it when independently validating a locked formation.
+
 ### Five-player SS reference
 
 After caching the chart in a session, call `roomSsReference` with the selected song and difficulty. Like `evaluateAll`, it can also receive chart data in the call's `charts` array.

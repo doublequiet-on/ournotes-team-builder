@@ -85,6 +85,7 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
             "event",
             "gradeRequirement",
             "excludeFormation",
+            "searchStrategy",
             "includeSamples",
         ] {
             if let Some(value) = input.get_mut(field) {
@@ -115,7 +116,9 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
                 }
                 request["sampling"]["count"] = json!(count);
                 request["sampling"]["stream"] = json!("validation");
-                request.as_object_mut().unwrap().remove("excludeFormation");
+                let fields = request.as_object_mut().unwrap();
+                fields.remove("excludeFormation");
+                fields.remove("searchStrategy");
                 let validated = drive(&request, &budget, u64::MAX)?;
                 current["validation"] = validated;
             } else {

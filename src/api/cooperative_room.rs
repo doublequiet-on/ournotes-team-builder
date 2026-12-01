@@ -177,6 +177,7 @@ impl Engine {
                         | "sampling"
                         | "includeSamples"
                         | "objective" | "targetPlayerIndex" | "event" | "gradeRequirement" | "excludeFormation"
+                        | "searchStrategy"
                 )
             })
         }) {
@@ -232,6 +233,15 @@ impl Engine {
         if event.is_some() != objective.reward_axis().is_some() {
             return Err("room event and reward objective must be specified together".into());
         }
+        let reward_probes = match input.get("searchStrategy") {
+            None => false,
+            Some(v) if v == "legacy" => false,
+            Some(v) if v == "rewardProbesV1" && event.is_some() && !validation => true,
+            Some(v) if v == "rewardProbesV1" => {
+                return Err("rewardProbesV1 requires an activity reward search".into());
+            }
+            Some(_) => return Err("unsupported room searchStrategy".into()),
+        };
         let requirement: Option<GradeRequirement> = serde_json::from_value(input["gradeRequirement"].clone())
             .map_err(|e| format!("gradeRequirement: {e}"))?;
         if let Some(r) = requirement {
@@ -381,6 +391,9 @@ impl Engine {
         if excluded_formation.is_some() {
             metadata["alternateSearch"] = json!(true);
         }
+        if reward_probes {
+            metadata["searchStrategy"] = json!("rewardProbesV1");
+        }
         let grades = event.map(|_| super::room_search::EventRoom::grade_lines(
             &self.master, &cached.song, players.len()
         )).transpose()?;
@@ -403,6 +416,11 @@ impl Engine {
         let mut inventories = Vec::new();
         let mut discovered = Vec::new();
         for (i, player) in players.iter().enumerate() {
+            let reward_kind = match objective {
+                Objective::EventPoints(target) if reward_probes && target.is_none_or(|s| s == i) => Some(0),
+                Objective::EventBadges(target) if reward_probes && target.is_none_or(|s| s == i) => Some(1),
+                _ => None,
+            };
             let route = event.map(|event| event.route(&self.master, player)).transpose()
                 .map_err(|e| format!("seat {}: {e}", i + 1))?;
             if event.is_none() && player.get("boost").is_some() {
@@ -415,12 +433,14 @@ impl Engine {
                     search.push_candidate(i, c);
                     None
                 }
-                None => Some(
-                    Cursor::new(&self.master, key.song_id, player)
+                None => {
+                    let cursor = Cursor::new(&self.master, key.song_id, player)
                         .map_err(|e| format!("seat {}: {e}", i + 1))?
                         .with_reward_route(route)
-                        .seed_large_box(&self.master),
-                ),
+                        .seed_large_box(&self.master, reward_kind);
+                    search.plan_reward_probe(i, cursor.reward_seed_index());
+                    Some(cursor)
+                }
             };
             discovered.push(cursor.is_none());
             inventories.push(cursor);

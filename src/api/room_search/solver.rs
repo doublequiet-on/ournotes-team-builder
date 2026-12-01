@@ -55,6 +55,7 @@ pub(crate) struct Search {
     best: Option<Winner>,
     phase: Phase,
     pending_probe: Option<Vec<usize>>,
+    reward_probe: Option<Vec<usize>>,
     unplayed_seeds: Vec<(usize, usize)>,
     probes: BTreeSet<Vec<usize>>,
     bounds: Option<Bounds>,
@@ -110,6 +111,7 @@ impl Search {
             best: None,
             phase: Phase::Inventory,
             pending_probe: None,
+            reward_probe: None,
             unplayed_seeds: Vec::new(),
             probes: BTreeSet::new(),
             bounds: None,
@@ -133,7 +135,7 @@ impl Search {
         let size = self.candidates[seat].len();
         if let Some(anchor) = self.probe_anchor() {
             // Geometric sampling improves the incumbent during collection with O(log size) probes.
-            if size.is_power_of_two() {
+            if self.reward_probe.is_none() && size.is_power_of_two() {
                 let mut indices = anchor.to_vec();
                 indices[seat] = size - 1;
                 self.pending_probe = Some(indices);
@@ -148,8 +150,26 @@ impl Search {
         self.best.as_ref().map(|best| &best.indices).or_else(|| self.probes.first())
     }
 
+    /// All seats keep their original first room. The next joint probe waits for
+    /// the proposed event teams; locked and supporting seats keep index zero.
+    pub(crate) fn plan_reward_probe(&mut self, seat: usize, index: Option<usize>) {
+        if let Some(index) = index.filter(|&i| i != 0) {
+            let indices = self
+                .reward_probe
+                .get_or_insert_with(|| vec![0; self.candidates.len()]);
+            indices[seat] = index;
+        }
+    }
+
     pub(crate) fn has_probe(&self) -> bool {
-        self.pending_probe.is_some() || (!self.unplayed_seeds.is_empty() && self.probe_anchor().is_some())
+        if self.pending_probe.is_some() {
+            return true;
+        }
+        match &self.reward_probe {
+            Some(indices) => !self.probes.is_empty()
+                && self.candidates.iter().zip(indices).all(|(teams, &i)| i < teams.len()),
+            None => !self.unplayed_seeds.is_empty() && self.probe_anchor().is_some(),
+        }
     }
 
     pub(crate) fn push_seed(&mut self, seat: usize, candidate: SearchCandidate) {
@@ -238,7 +258,11 @@ impl Search {
         }
         if self.best.as_ref().is_none_or(|best| {
             let order = scores.cmp(&best.scores, self.objective);
-            order.is_gt() || (order.is_eq() && indices < best.indices.as_slice())
+            order.is_gt() || (order.is_eq() && self.candidates.iter()
+                .zip(indices.iter().zip(&best.indices))
+                .map(|(seat, (&a, &b))| seat[a].tie_order().cmp(&seat[b].tie_order()))
+                .find(|order| !order.is_eq())
+                .is_some_and(|order| order.is_lt()))
         }) {
             self.best = Some(Winner {
                 indices: indices.to_vec(),
@@ -388,18 +412,21 @@ impl Search {
 
     /// One cancellable replay or one Cartesian block. Advance replay cursors only on success.
     pub(crate) fn step_one(&mut self, master: &Master) -> Result<(), String> {
-        let probe = self.pending_probe.clone().or_else(|| {
+        let joint = self.pending_probe.is_none() && self.reward_probe.is_some();
+        let probe = self.pending_probe.clone().or_else(|| self.reward_probe.clone()).or_else(|| {
             let &(s, i) = self.unplayed_seeds.first()?;
             let mut indices = self.probe_anchor()?.to_vec();
             indices[s] = i;
             Some(indices)
         });
         if let Some(indices) = probe {
-            // Both geometric probes and queued seeds introduce a previously unplayed candidate.
-            // A successful room also covers every other seed that happened to be in its lineup.
+            // Each probe introduces at least one previously unplayed candidate.
             debug_assert!(!self.probes.contains(&indices));
             if !self.evaluate_sample(master, &indices)? {
                 return Ok(());
+            }
+            if joint {
+                self.reward_probe = None;
             }
             self.unplayed_seeds.retain(|&(s, i)| indices[s] != i);
             self.probes.insert(indices);
