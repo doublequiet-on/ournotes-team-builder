@@ -42,6 +42,14 @@ struct Inventory {
 }
 
 impl Inventory {
+    fn team_keys(&self, team: &Team) -> Value {
+        json!({
+            "leader": self.cards.members[team.members[0]].key,
+            "members": team.members.iter().map(|&i| &self.cards.members[i].key).collect::<Vec<_>>(),
+            "snaps": team.snaps.iter().map(|&i| usize::try_from(i).ok().map(|i| &self.cards.snaps[i].key)).collect::<Vec<_>>(),
+        })
+    }
+
     fn prepare(&self, master: &Master, team: &Team) -> Result<Candidate, String> {
         let members: Vec<_> = team
             .members
@@ -67,17 +75,12 @@ impl Inventory {
             .zip(&snaps)
             .map(|(m, s)| Performer::from_member(master, m, s.as_ref()))
             .collect();
-        let team = json!({
-            "leader": members[0].key,
-            "members": members.iter().map(|m| &m.key).collect::<Vec<_>>(),
-            "snaps": snaps.iter().map(|s| s.as_ref().map(|s| &s.key)).collect::<Vec<_>>(),
-        });
         let rewards = self.reward_route.as_ref().map(|route| {
             reward::Payouts::new(route, &members, &snaps)
         });
         Ok(Candidate {
             rewards,
-            team,
+            team: self.team_keys(team),
             deck,
             power: i32::try_from(power.total).map_err(|_| "room-team-power-overflow")?,
         })
@@ -175,6 +178,11 @@ pub(super) fn event_candidate(
 ) -> Result<Candidate, String> {
     let mut inventory = inventory(master, song_id, request)?;
     inventory.reward_route = reward_route;
+    let selected = resolve_team(&inventory, team)?;
+    inventory.prepare(master, &selected)
+}
+
+fn resolve_team(inventory: &Inventory, team: &Value) -> Result<Team, String> {
     let cards = &inventory.cards;
     if !["members", "snaps"]
         .iter()
@@ -196,7 +204,32 @@ pub(super) fn event_candidate(
     if !search::valid_seed(&cards.members, &cards.snaps, &inventory.limits, &selected) {
         return Err("selected team violates formation or inventory constraints".into());
     }
-    inventory.prepare(master, &selected)
+    Ok(selected)
+}
+
+pub(super) fn excluded_team(
+    master: &Master,
+    song_id: i32,
+    owner: &Value,
+    team: &Value,
+) -> Result<Value, String> {
+    if team.get("leader").and_then(Value::as_str).is_none()
+        || team.as_object().is_none_or(|fields| fields.len() != 3)
+    {
+        return Err("expected leader, members and snaps from the selected team".into());
+    }
+    let inventory = inventory(master, song_id, owner)?;
+    let selected = resolve_team(&inventory, team)?;
+    if let Some(lock) = owner.get("lockedTeam").filter(|v| !v.is_null()) {
+        let locked = resolve_team(&inventory, lock)?;
+        if selected.members != locked.members || selected.snaps != locked.snaps {
+            return Err("formation differs from the locked team".into());
+        }
+    } else if !selected.members[1..].is_sorted() {
+        // Free seats enumerate nonleaders in increasing owned-inventory order.
+        return Err("member order is not a searchable formation for this seat".into());
+    }
+    Ok(inventory.team_keys(&selected))
 }
 
 pub struct Solution {

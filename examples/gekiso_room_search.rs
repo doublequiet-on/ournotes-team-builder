@@ -84,6 +84,7 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
             "targetPlayerIndex",
             "event",
             "gradeRequirement",
+            "excludeFormation",
             "includeSamples",
         ] {
             if let Some(value) = input.get_mut(field) {
@@ -99,6 +100,10 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
         request["handle"] = handle.clone();
         let mut current = drive(&request, &budget, steps)?;
         if let Some(count) = validation {
+            if current["alternateSearch"] == true && current["complete"] != true {
+                current["validation"] = json!({"unavailable":"alternate search is incomplete"});
+                return Ok(current);
+            }
             if let Some(teams) = current["teams"].as_array() {
                 for (player, selected) in request["players"]
                     .as_array_mut()
@@ -110,10 +115,13 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
                 }
                 request["sampling"]["count"] = json!(count);
                 request["sampling"]["stream"] = json!("validation");
+                request.as_object_mut().unwrap().remove("excludeFormation");
                 let validated = drive(&request, &budget, u64::MAX)?;
                 current["validation"] = validated;
             } else {
-                let reason = if current["gradeResult"]["status"] == "infeasible" {
+                let reason = if current["alternateSearch"] == true {
+                    "no other formation meets the grade requirement"
+                } else if current["gradeResult"]["status"] == "infeasible" {
                     "no formation meets the grade requirement"
                 } else {
                     "no complete candidate in the search budget"

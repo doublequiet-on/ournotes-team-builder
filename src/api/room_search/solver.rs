@@ -47,6 +47,7 @@ pub(crate) struct Search {
     ss: Option<i64>,
     grades: Option<Vec<(usize, i64)>>,
     gate: Option<GradeGate>,
+    excluded_formation: Option<Vec<Value>>,
     reward_maxima: Vec<i128>,
     // The probe or Cartesian cursor stays in place until every sample is included.
     partial: Option<SampleScores>,
@@ -81,6 +82,7 @@ impl Search {
         ss: Option<i64>,
         grades: Option<Vec<(usize, i64)>>,
         gate: Option<GradeGate>,
+        excluded_formation: Option<Vec<Value>>,
     ) -> Result<Self, String> {
         let n = samples.first().ok_or("empty room sample set")?.len();
         if !(2..=5).contains(&n) || samples.iter().any(|sample| sample.len() != n) {
@@ -101,6 +103,7 @@ impl Search {
             ss,
             grades,
             gate,
+            excluded_formation,
             reward_maxima: vec![i128::MIN; n],
             partial: None,
             candidates: (0..n).map(|_| Vec::new()).collect(),
@@ -226,6 +229,11 @@ impl Search {
         let scores = self.partial.take().unwrap();
         self.evaluated += 1u8;
         if self.gate.is_some_and(|gate| !gate.validation && scores.grade_hits < gate.required_hits) {
+            return Ok(true);
+        }
+        if self.excluded_formation.as_ref().is_some_and(|teams| {
+            indices.iter().enumerate().all(|(s, &i)| self.candidates[s][i].team == teams[s])
+        }) {
             return Ok(true);
         }
         if self.best.as_ref().is_none_or(|best| {

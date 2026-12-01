@@ -176,7 +176,7 @@ impl Engine {
                         | "charts"
                         | "sampling"
                         | "includeSamples"
-                        | "objective" | "targetPlayerIndex" | "event" | "gradeRequirement"
+                        | "objective" | "targetPlayerIndex" | "event" | "gradeRequirement" | "excludeFormation"
                 )
             })
         }) {
@@ -239,6 +239,20 @@ impl Engine {
                 return Err("gradeRequirement needs an activity reward objective, minimumRank 2–7 and minimumRatePercent 0–100".into());
             }
         }
+        let excluded_formation = if let Some(value) = input.get("excludeFormation") {
+            if requirement.is_none() || validation {
+                return Err("excludeFormation requires a grade-gated activity reward search".into());
+            }
+            let teams = value.as_array().filter(|teams| teams.len() == players.len())
+                .ok_or("excludeFormation must list one team per seat in players order")?;
+            let teams = players.iter().zip(teams).enumerate().map(|(i, (owner, team))| {
+                super::room_search::excluded_team(&self.master, key.song_id, owner, team)
+                    .map_err(|e| format!("excludeFormation seat {}: {e}", i + 1))
+            }).collect::<Result<Vec<_>, _>>()?;
+            Some(teams)
+        } else {
+            None
+        };
         if let Some(event) = event {
             let route = event.route(&self.master, &Value::Null)?;
             if (matches!(objective, Objective::EventPoints(_)) && route.points.is_empty())
@@ -364,6 +378,9 @@ impl Engine {
         if let Some(target) = target {
             metadata["targetPlayerIndex"] = json!(target);
         }
+        if excluded_formation.is_some() {
+            metadata["alternateSearch"] = json!(true);
+        }
         let grades = event.map(|_| super::room_search::EventRoom::grade_lines(
             &self.master, &cached.song, players.len()
         )).transpose()?;
@@ -380,7 +397,9 @@ impl Engine {
         } else {
             None
         };
-        let mut search = Search::new(charts, samples, objective, ss.as_ref().ok().copied(), grades, gate)?;
+        let mut search = Search::new(
+            charts, samples, objective, ss.as_ref().ok().copied(), grades, gate, excluded_formation,
+        )?;
         let mut inventories = Vec::new();
         let mut discovered = Vec::new();
         for (i, player) in players.iter().enumerate() {

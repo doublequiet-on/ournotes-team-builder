@@ -127,6 +127,14 @@ With a gate or reward recipient, `rewardValue` reports the selected average payo
 
 Lock the winning teams in their original seats and use the validation stream with the same requirement. The status changes from `validating` to `validationPassed` or `validationFailed`. Both completed outcomes retain the locked lineup, rewards and grade hits. The validation denominator is its own sample count. `gradeResult.rateWilson95` gives the validation grade rate's 95% Wilson interval. The SS interval remains in `statistics.ssRateWilson95`.
 
+#### One alternative after a failed validation
+
+When the host requests an alternative after the primary formation fails independent validation, start a new search with the original frozen request. Set `excludeFormation` to `primary.teams.map(seat => seat.team)` in the original player order. The engine accepts a single room of teams for gated `eventPoints` or `eventBadges` searches. It compares the effective leader, ordered member instance keys and their equipped snapshot keys in every seat. A formation can reuse any of the primary teams provided at least one seat differs.
+
+The alternate search uses the same draws, reward recipient, grade requirement and tie breaks as the primary. Its start and step responses include `alternateSearch: true`. A completed result with `gradeResult.status: "infeasible"` means no other eligible formation exists. For the selected alternative, remove `excludeFormation`, lock all its teams and run the same independent validation plan. Keep the search and validation responses for each formation, including a failed alternate validation.
+
+The calling room service must bind the request to its saved primary, retain both outcomes, and reuse the one alternate on repeat requests for that run. The engine performs this additional search only when requested.
+
 ### Five-player SS reference
 
 After caching the chart in a session, call `roomSsReference` with the selected song and difficulty. Like `evaluateAll`, it can also receive chart data in the call's `charts` array.
