@@ -1,7 +1,7 @@
 mod sampling;
 use super::{
     room_search::{
-        solver::{Draw, Objective, Search},
+        solver::{Draw, GradeGate, Objective, Search},
         Cursor, Visit,
     },
     room_ss_reference::{parse_accuracy, SongKey},
@@ -14,7 +14,7 @@ use crate::{
     master::Master,
 };
 use sampling::Sampling;
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub(super) struct Run {
@@ -33,6 +33,13 @@ pub(super) struct Run {
 struct Budget {
     ms: f64,
     work: u64,
+}
+
+#[derive(Copy, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GradeRequirement {
+    minimum_rank: usize,
+    minimum_rate_percent: u8,
 }
 
 impl Budget {
@@ -169,7 +176,7 @@ impl Engine {
                         | "charts"
                         | "sampling"
                         | "includeSamples"
-                        | "objective" | "targetPlayerIndex" | "event"
+                        | "objective" | "targetPlayerIndex" | "event" | "gradeRequirement"
                 )
             })
         }) {
@@ -204,26 +211,20 @@ impl Engine {
             .map(|v| v.as_str().ok_or("invalid room objective"))
             .transpose()?
             .unwrap_or("meanScore");
+        let target = input.get("targetPlayerIndex").map(|v| {
+            v.as_u64().filter(|&i| i < players.len() as u64).map(|i| i as usize)
+                .ok_or("targetPlayerIndex must be a zero-based index into players")
+        }).transpose()?;
         let objective = match objective_name {
             "meanScore" => Objective::MeanScore,
-            "seatMeanScore" => {
-                let target = input["targetPlayerIndex"]
-                    .as_u64()
-                    .filter(|&i| i < players.len() as u64)
-                    .ok_or(
-                        "seatMeanScore requires targetPlayerIndex to be a zero-based index into players",
-                    )?;
-                Objective::SeatMeanScore(target as usize)
-            }
+            "seatMeanScore" => Objective::SeatMeanScore(target.ok_or("seatMeanScore requires targetPlayerIndex")?),
             "ssRate" => Objective::SsRate,
-            "eventPoints" => Objective::EventPoints,
-            "eventBadges" => Objective::EventBadges,
+            "eventPoints" => Objective::EventPoints(target),
+            "eventBadges" => Objective::EventBadges(target),
             _ => return Err("unsupported room objective".into()),
         };
-        if input.get("targetPlayerIndex").is_some()
-            && !matches!(objective, Objective::SeatMeanScore(_))
-        {
-            return Err("targetPlayerIndex requires the seatMeanScore objective".into());
+        if target.is_some() && matches!(objective, Objective::MeanScore | Objective::SsRate) {
+            return Err("targetPlayerIndex requires a seat score or activity reward objective".into());
         }
         let event: Option<super::room_search::EventRoom> = input.get("event")
             .map(|value| serde_json::from_value(value.clone()))
@@ -231,10 +232,17 @@ impl Engine {
         if event.is_some() != objective.reward_axis().is_some() {
             return Err("room event and reward objective must be specified together".into());
         }
+        let requirement: Option<GradeRequirement> = serde_json::from_value(input["gradeRequirement"].clone())
+            .map_err(|e| format!("gradeRequirement: {e}"))?;
+        if let Some(r) = requirement {
+            if event.is_none() || !(2..=7).contains(&r.minimum_rank) || r.minimum_rate_percent > 100 {
+                return Err("gradeRequirement needs an activity reward objective, minimumRank 2–7 and minimumRatePercent 0–100".into());
+            }
+        }
         if let Some(event) = event {
             let route = event.route(&self.master, &Value::Null)?;
-            if (objective == Objective::EventPoints && route.points.is_empty())
-                || (objective == Objective::EventBadges && route.rewards.is_empty()) {
+            if (matches!(objective, Objective::EventPoints(_)) && route.points.is_empty())
+                || (matches!(objective, Objective::EventBadges(_)) && route.rewards.is_empty()) {
                 return Err("selected event has no rewards for this objective".into());
             }
         }
@@ -353,13 +361,26 @@ impl Engine {
             "seeds":samples[0].iter().map(|d| d.seed).collect::<Vec<_>>(),
             "sampling":sampling, "objective":objective_name,
         });
-        if let Objective::SeatMeanScore(target) = objective {
+        if let Some(target) = target {
             metadata["targetPlayerIndex"] = json!(target);
         }
         let grades = event.map(|_| super::room_search::EventRoom::grade_lines(
             &self.master, &cached.song, players.len()
         )).transpose()?;
-        let mut search = Search::new(charts, samples, objective, ss.as_ref().ok().copied(), grades)?;
+        let gate = if let Some(r) = requirement {
+            metadata["gradeRequirement"] = json!(r);
+            let room_threshold = grades.as_ref()
+                .and_then(|lines| lines.iter().find(|(rank, _)| *rank == r.minimum_rank))
+                .ok_or("missing requested multiplayer grade line")?.1;
+            Some(GradeGate {
+                room_threshold,
+                required_hits: (samples.len() * usize::from(r.minimum_rate_percent)).div_ceil(100),
+                validation,
+            })
+        } else {
+            None
+        };
+        let mut search = Search::new(charts, samples, objective, ss.as_ref().ok().copied(), grades, gate)?;
         let mut inventories = Vec::new();
         let mut discovered = Vec::new();
         for (i, player) in players.iter().enumerate() {
@@ -514,6 +535,10 @@ impl Run {
             .extend(self.conditions.as_object().unwrap().clone());
         out["release"] = json!(master.release_id);
         if self.validation {
+            if let Some(hits) = out["gradeResult"]["hits"].as_u64() {
+                let n = out["gradeResult"]["sampleCount"].as_u64().unwrap();
+                out["gradeResult"]["rateWilson95"] = json!(sampling::wilson95(hits, n));
+            }
             if let Some(hits) = out["statistics"]["ssHits"].as_u64() {
                 let n = out["statistics"]["sampleCount"].as_u64().unwrap();
                 out["statistics"]["ssRateWilson95"] = json!(sampling::wilson95(hits, n));

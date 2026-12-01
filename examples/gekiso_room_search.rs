@@ -82,6 +82,8 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
             "sampling",
             "objective",
             "targetPlayerIndex",
+            "event",
+            "gradeRequirement",
             "includeSamples",
         ] {
             if let Some(value) = input.get_mut(field) {
@@ -111,8 +113,12 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
                 let validated = drive(&request, &budget, u64::MAX)?;
                 current["validation"] = validated;
             } else {
-                current["validation"] =
-                    json!({"unavailable":"no complete candidate in the search budget"});
+                let reason = if current["gradeResult"]["status"] == "infeasible" {
+                    "no formation meets the grade requirement"
+                } else {
+                    "no complete candidate in the search budget"
+                };
+                current["validation"] = json!({"unavailable":reason});
             }
         }
         Ok(current)

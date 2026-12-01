@@ -24,6 +24,13 @@ struct Winner {
     scores: SampleScores,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GradeGate {
+    pub room_threshold: i64,
+    pub required_hits: usize,
+    pub validation: bool,
+}
+
 struct Bounds {
     // Only complete sets of histories enter these tables. A partial maximum is a lower bound.
     scores: Vec<Vec<i32>>,
@@ -39,6 +46,7 @@ pub(crate) struct Search {
     objective: Objective,
     ss: Option<i64>,
     grades: Option<Vec<(usize, i64)>>,
+    gate: Option<GradeGate>,
     reward_maxima: Vec<i128>,
     // The probe or Cartesian cursor stays in place until every sample is included.
     partial: Option<SampleScores>,
@@ -72,6 +80,7 @@ impl Search {
         objective: Objective,
         ss: Option<i64>,
         grades: Option<Vec<(usize, i64)>>,
+        gate: Option<GradeGate>,
     ) -> Result<Self, String> {
         let n = samples.first().ok_or("empty room sample set")?.len();
         if !(2..=5).contains(&n) || samples.iter().any(|sample| sample.len() != n) {
@@ -91,6 +100,7 @@ impl Search {
             objective,
             ss,
             grades,
+            gate,
             reward_maxima: vec![i128::MIN; n],
             partial: None,
             candidates: (0..n).map(|_| Vec::new()).collect(),
@@ -118,10 +128,10 @@ impl Search {
         }
         self.candidates[seat].push(candidate);
         let size = self.candidates[seat].len();
-        if let Some(best) = &self.best {
+        if let Some(anchor) = self.probe_anchor() {
             // Geometric sampling improves the incumbent during collection with O(log size) probes.
             if size.is_power_of_two() {
-                let mut indices = best.indices.clone();
+                let mut indices = anchor.to_vec();
                 indices[seat] = size - 1;
                 self.pending_probe = Some(indices);
             }
@@ -130,8 +140,13 @@ impl Search {
         }
     }
 
+    fn probe_anchor(&self) -> Option<&Vec<usize>> {
+        // A room below the gate can anchor a probe, but cannot prune any formation.
+        self.best.as_ref().map(|best| &best.indices).or_else(|| self.probes.first())
+    }
+
     pub(crate) fn has_probe(&self) -> bool {
-        self.pending_probe.is_some() || (self.best.is_some() && !self.unplayed_seeds.is_empty())
+        self.pending_probe.is_some() || (!self.unplayed_seeds.is_empty() && self.probe_anchor().is_some())
     }
 
     pub(crate) fn push_seed(&mut self, seat: usize, candidate: Candidate) {
@@ -193,6 +208,7 @@ impl Search {
             .collect();
         let replay = room::replay_mixed(master, &charts, &seats)?;
         let hit = self.ss.is_some_and(|line| replay.total >= line);
+        let grade_hit = self.gate.is_some_and(|gate| replay.total >= gate.room_threshold);
         let rewards = self.grades.as_ref().map_or_else(Vec::new, |lines| {
             let rank = EventRoom::rank(lines, replay.total);
             indices.iter().enumerate().map(|(s, &i)| {
@@ -200,15 +216,18 @@ impl Search {
             }).collect()
         });
         if let Some(scores) = &mut self.partial {
-            scores.add(&replay, hit, rewards);
+            scores.add(&replay, hit, grade_hit, rewards);
         } else {
-            self.partial = Some(SampleScores::first(replay, hit, rewards));
+            self.partial = Some(SampleScores::first(replay, hit, grade_hit, rewards));
         }
         if sample_index + 1 < self.samples.len() {
             return Ok(false);
         }
         let scores = self.partial.take().unwrap();
         self.evaluated += 1u8;
+        if self.gate.is_some_and(|gate| !gate.validation && scores.grade_hits < gate.required_hits) {
+            return Ok(true);
+        }
         if self.best.as_ref().is_none_or(|best| {
             let order = scores.cmp(&best.scores, self.objective);
             order.is_gt() || (order.is_eq() && indices < best.indices.as_slice())
@@ -297,12 +316,17 @@ impl Search {
 
     fn prunable_reward_prefix(&self, axis: usize, best: &Winner) -> Option<usize> {
         // Across all room grades, including nonmonotonic payouts from native integer arithmetic.
-        let mut upper: i128 = self.reward_maxima.iter().sum();
-        let loses = |n| n * (self.samples.len() as i128) < best.scores.reward_sum(axis);
+        let target = self.objective.reward_target();
+        let mut upper = self.reward_ceiling(target);
+        let incumbent = best.scores.reward_sum(axis, target);
+        let loses = |n| n * (self.samples.len() as i128) < incumbent;
         if loses(upper) {
             return Some(0);
         }
         for (seat, &index) in self.cursor.iter().enumerate() {
+            if target.is_some_and(|target| target != seat) {
+                continue;
+            }
             let max = self.candidates[seat][index].rewards.as_ref().unwrap().max(axis);
             upper += max - self.reward_maxima[seat];
             if loses(upper) {
@@ -312,13 +336,19 @@ impl Search {
         None
     }
 
+    fn reward_ceiling(&self, target: Option<usize>) -> i128 {
+        match target {
+            Some(seat) => self.reward_maxima[seat],
+            None => self.reward_maxima.iter().sum(),
+        }
+    }
+
     fn scan(&mut self, master: &Master) -> Result<(), String> {
         let n = self.candidates.len();
-        let best = self.best.as_ref().unwrap();
-        let cut = match self.objective.reward_axis() {
+        let cut = self.best.as_ref().and_then(|best| match self.objective.reward_axis() {
             Some(axis) => self.prunable_reward_prefix(axis, best),
             None => self.bounds.as_ref().and_then(|bounds| self.prunable_prefix(bounds, best)),
-        };
+        });
         let next = self.successor(cut.unwrap_or(n));
         if let Some(prefix_len) = cut {
             let mut block = if prefix_len == 0 {
@@ -352,7 +382,7 @@ impl Search {
     pub(crate) fn step_one(&mut self, master: &Master) -> Result<(), String> {
         let probe = self.pending_probe.clone().or_else(|| {
             let &(s, i) = self.unplayed_seeds.first()?;
-            let mut indices = self.best.as_ref()?.indices.clone();
+            let mut indices = self.probe_anchor()?.to_vec();
             indices[s] = i;
             Some(indices)
         });
@@ -386,11 +416,7 @@ impl Search {
             Phase::Complete => "complete",
         };
         let upper = if self.complete() {
-            self.best
-                .as_ref()
-                .unwrap()
-                .scores
-                .objective_value(self.objective)
+            self.best.as_ref().map_or(Value::Null, |best| best.scores.objective_value(self.objective))
         } else {
             // An open inventory or a partially bounded seat can still produce any native i32 score.
             let seat_ceiling = |s: usize| {
@@ -408,10 +434,10 @@ impl Search {
                 Objective::MeanScore => json!(room_ceiling()),
                 Objective::SeatMeanScore(seat) => json!(seat_ceiling(seat)),
                 Objective::SsRate => json!(u8::from(room_ceiling() >= self.ss.unwrap())),
-                Objective::EventPoints | Objective::EventBadges if !matches!(self.phase, Phase::Inventory) => {
-                    json!(self.reward_maxima.iter().sum::<i128>() as f64 / 10_000.0)
+                Objective::EventPoints(target) | Objective::EventBadges(target) if !matches!(self.phase, Phase::Inventory) => {
+                    json!(self.reward_ceiling(target) as f64 / 10_000.0)
                 }
-                Objective::EventPoints | Objective::EventBadges => Value::Null,
+                Objective::EventPoints(_) | Objective::EventBadges(_) => Value::Null,
             }
         };
         let teams = self.best.as_ref().map(|best| {
@@ -443,6 +469,26 @@ impl Search {
         if let Objective::SeatMeanScore(_) = self.objective {
             result["lowerBound"] = self.best.as_ref().map_or(Value::Null, |best| {
                 best.scores.objective_value(self.objective)
+            });
+        }
+        if self.gate.is_some() || self.objective.reward_target().is_some() {
+            result["rewardValue"] = self.best.as_ref().map_or(Value::Null, |best| {
+                best.scores.objective_value(self.objective)
+            });
+        }
+        if let Some(gate) = self.gate {
+            let hits = self.best.as_ref().map(|best| best.scores.grade_hits);
+            let status = match (gate.validation, self.complete(), hits) {
+                (true, false, _) => "validating",
+                (true, true, Some(n)) if n >= gate.required_hits => "validationPassed",
+                (true, true, _) => "validationFailed",
+                (false, _, Some(_)) => "qualified",
+                (false, true, None) => "infeasible",
+                (false, false, None) => "searching",
+            };
+            result["gradeResult"] = json!({
+                "status":status, "roomThreshold":gate.room_threshold, "hits":hits,
+                "sampleCount":self.samples.len(), "requiredHits":gate.required_hits
             });
         }
         result
